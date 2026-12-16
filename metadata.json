@@ -1,6 +1,0 @@
-{
-  "name": "Turns Calling",
-  "description": "Dual SIM, multi-account SIP/VoIP calling, live SIP balance, SMS & SIP messaging, call recording vault, encrypted Google Drive backup, and in-app updates.",
-  "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
-}
