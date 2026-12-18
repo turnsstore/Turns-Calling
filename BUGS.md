@@ -1,6 +1,6 @@
 # BUGS.md — Turns Calling (audit trail)
 
-> **Status as of v1.2.8 (versionCode 16).** This file started as the Phase 0 audit of v1.1.4/1.2.2.
+> **Status as of v1.3.1 (versionCode 20).** This file started as the Phase 0 audit of v1.1.4/1.2.2.
 > Line numbers below refer to that snapshot; several items have since been fixed. Check this block
 > first, then find the detail section for the original analysis.
 >
@@ -10,9 +10,19 @@
 > the `MANAGE_OWN_CALLS` contract, `POST_NOTIFICATIONS` enforcement, the unconditional full-screen
 > intent (H11), and the Base64 API-26 fallback (A7). Lint errors went from 20 to 0.
 >
+> **Fixed in 1.3.1:** **C3** — `SipForegroundService` now implements `onTimeout(startId, fgsType)`,
+> re-promotes to `phoneCall|microphone` while a call is live, stops cleanly otherwise, and the idle
+> registration shell declares `specialUse` (declared subtype) on Android 14+ instead of the
+> time-capped `dataSync`; `startForeground` degrades instead of throwing, and
+> `ForegroundServiceStartNotAllowedException` is handled with a notification fallback.
+> Also fixed in 1.3.1 (reported bugs, not previously in this file): auto-record only ever ran in the
+> ViewModel for SIP calls, `RtpAudioEngine` wrote the WAV header only on stop (unplayable file after a
+> crash), `cleanupCallState()` discarded an in-flight recording on BYE, and `toggleCallRecording()`
+> did unguarded file I/O on the UI thread.
+>
 > **Still open, each blocked on a product decision:** C2 destructive migration / missing
-> `MIGRATION_1_2`, C4 constant backup passphrase, C3 `dataSync` foreground-service cap on Android 15+
-> (and the H-series items that need user-facing policy, e.g. H3 caller-ID host matching).
+> `MIGRATION_1_2`, C4 constant backup passphrase (and the H-series items that need user-facing
+> policy, e.g. H3 caller-ID host matching).
 >
 > Everything below is preserved unedited as the original analysis. Do not treat its line numbers as
 > current.
@@ -44,7 +54,7 @@
 **Impact:** any device at schema v1 loses every table on first launch after update — SIP credentials, call history, notes, recordings index, messages. This directly violates the "do not break user data" constraint.
 **Fix:** write `MIGRATION_1_2`, enable `exportSchema = true` with `room.schemaLocation`, delete `fallbackToDestructiveMigration()`, add `MigrationTestHelper` instrumented tests. **Product question Q1 below** decides whether to keep a one-release safety net for v1.
 
-### C3 — Long-lived `dataSync` foreground service with no `onTimeout()` [V]
+### C3 — Long-lived `dataSync` foreground service with no `onTimeout()` [V] — **FIXED in 1.3.1**
 `core/sip/SipForegroundService.kt:311` (registers as `FOREGROUND_SERVICE_TYPE_DATA_SYNC`), no `onTimeout` override in the class (`grep -c onTimeout` = 0).
 **Impact:** on Android 15/16 with targetSdk 36, `dataSync` FGS runs are capped (~6 h / 24 h). When the cap is hit the system calls `Service.onTimeout()` and, if the service does not stop itself, throws `RemoteServiceException` and kills the process. Every always-registered SIP line therefore dies with a crash on modern Android.
 **Fix:** run the registration shell as `phoneCall` (or `specialUse` with a declared subtype) with the matching `FOREGROUND_SERVICE_*` permission, and implement `onTimeout()` to re-promote or stop cleanly.
@@ -347,3 +357,45 @@ These matter because they change the Phase 1 scope; please confirm:
 ---
 
 *Phase 0 ends here. No production files were modified. Awaiting your approval of this list and answers to Q1-Q6 before Phase 1.*
+
+
+---
+
+## 1.3.6 audit fix log (Phase 2 — static audit + fixes)
+
+| ID | Severity | Location | Status in 1.3.6 | Note |
+|----|----------|----------|-----------------|------|
+| H1 | High | `core/database/TurnsDatabase.kt:84-85` | **Partially fixed** | `fallbackToDestructiveMigrationFrom(1)`; strict `MIGRATION_1_2` still open (needs v1 schema dump from a device). |
+| H2 | High | `core/sip/SipProtocolEngine.kt` `handleIncomingSip` | **Fixed (source allowlist)** | UDP requests must come from configured `remoteHost`. Digest auth for INVITE/MESSAGE deferred (product decision). |
+| H3 | High | `core/sip/SipProtocolEngine.kt` TCP reader | **Fixed** | 32 KB header / 256 KB body / 288 KB frame caps; closes transport on overflow. |
+| H4 | High | `core/work/TurnsWorkers.kt` `AutoBackupWorker` | **Fixed** | Random Keystore-sealed device key, atomic write, `Result.retry()` on failure. |
+| H5 | High | `core/recording/SimCallRecorder.kt` | **Fixed** | Stop generation aborts start() after verification if the call ended. |
+| M1 | Medium | `SipProtocolEngine.kt` `triggerPushIncomingNotificationPreview` | **Fixed** | 60 s expiry clears preview ring + wake lock. |
+| M2 | Medium | `SipProtocolEngine.kt` `acquireCallWakeLock` | **Fixed** | Untimed acquire; released in `cleanupCallState()`. |
+| M3 | Medium | `SipProtocolEngine.kt` registration loops | **Fixed** | 4xx (except 408/423) terminal. |
+| M4 | Medium | `SipProtocolEngine.kt` provisional set | **Fixed** | Only pending branches added. |
+| M5 | Medium | `SipProtocolEngine.kt` dialog fields | **Fixed** | Writes under `dialogLock` (remoteTag/remoteContact/lastInviteRequest). |
+| M6 | Medium | `TurnsConnectionService.kt` / `SipProtocolEngine.kt` | **Fixed** | Explicit `setHold(Boolean)`. |
+| M7 | Medium | `TurnsDaos.kt` / `BackupRepository.kt` | **Fixed** | `getAllForBackup()` without LIMIT 300. |
+| M8 | Medium | `BackupRepository.kt` restore | **Fixed** | De-duplicates SIP accounts and call history. |
+| M9 | Medium | `TurnsWorkers.kt` `BalanceRefreshWorker` | **Fixed** | Per-account `runCatching`. |
+| M10 | Medium | `TurnsApplication.kt` `cryptoManager` | **Fixed** | `allowInsecureFallback = false` in app container. |
+| M11 | Medium | `RecordingSelfTest.kt`, `RecordingVaultManager.kt` | **Fixed** | `prepareAsync()` + `OnPreparedListener`. |
+| M12 | Medium | `app/build.gradle.kts` lint | **Fixed** | `abortOnError = true`, `checkReleaseBuilds = true`; lint errors 31 → 0. |
+| L1 | Low | `CallerIdLookupService.kt` `isTruecallerHost` | **Fixed** | Parsed-host match. |
+| L2 | Low | `CallAlertsController.kt` torch | **Open** | Needs product decision: declare CAMERA + runtime request, or remove blink option. |
+| L3 | Low | `IncomingCallActivity.kt` | **Fixed** | Lifecycle-aware collection + BackHandler. |
+| L4 | Low | `MainActivity.kt` | **Fixed** | `rememberSaveable`. |
+| L5 | Low | `MainActivity.kt` permission flow | **Open** | Needs UX work (rationale dialog + settings fallback). |
+| L6 | Low | `values-bn/strings.xml` | **Fixed** | 30 translations added. |
+| L7 | Low | `SipForegroundService.kt`, `TurnsWorkers.kt` | **Fixed** | POST_NOTIFICATIONS guards. |
+| L8 | Low | `SipCallActionReceiver.kt` | **Fixed** | Cancel only on handled actions. |
+| L9 | Low | `RecordingVaultManager.kt` `deleteRecording` | **Fixed** | Canonical path confined to `filesDir`. |
+| L10 | Low | `app/build.gradle.kts` | **Open** | targetSdk stays 35 pending decision/testing. |
+
+### Needs product decision
+1. `MIGRATION_1_2`: obtain v1 schema (install old build, `adb exec-out run-as ...` or schema export) vs accept one-time reset from v1 vs keep `fallbackToDestructiveMigrationFrom(1)` (current).
+2. Inbound SIP Digest auth: may break PBXs that do not challenge inbound INVITE/MESSAGE. Options: source allowlist only (current), allowlist + optional digest per account, or strict digest.
+3. `CAMERA` permission for flash-on-incoming-call alert.
+4. `targetSdk 36` bump (needs device run on Android 16).
+5. Permission rationale / "open settings" UX for permanently denied permissions.
